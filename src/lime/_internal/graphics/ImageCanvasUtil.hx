@@ -151,12 +151,9 @@ class ImageCanvasUtil
 		{
 			if (image.transparent && sourceImage.transparent)
 			{
-				image.buffer.__srcContext.clearRect(destPoint.x
-					+ image.offsetX, destPoint.y
-					+ image.offsetY, sourceRect.width
-					+ image.offsetX,
-					sourceRect.height
-					+ image.offsetY);
+				// The pixels drawImage writes below
+				image.buffer.__srcContext.clearRect(Std.int(destPoint.x + image.offsetX), Std.int(destPoint.y + image.offsetY),
+					Std.int(sourceRect.width), Std.int(sourceRect.height));
 			}
 		}
 
@@ -192,8 +189,26 @@ class ImageCanvasUtil
 				buffer.__srcCanvas.setAttribute("moz-opaque", "true");
 			}
 
-			buffer.__srcContext = buffer.__srcCanvas.getContext("2d", {alpha: image.transparent});
+			buffer.__srcContext = buffer.__srcCanvas.getContext("2d", {alpha: image.transparent, willReadFrequently: image.willReadFrequently});
 		}
+		#end
+	}
+
+	/**
+		Makes an image's canvas again, with the same pixels, as a canvas takes
+		`willReadFrequently` only as its context is made
+	**/
+	public static function remakeCanvas(image:Image):Void
+	{
+		#if (js && html5)
+		var buffer = image.buffer;
+		if (buffer == null || buffer.__srcCanvas == null) return;
+
+		var canvas = buffer.__srcCanvas;
+		buffer.__srcCanvas = null;
+		buffer.__srcContext = null;
+		createCanvas(image, canvas.width, canvas.height);
+		buffer.__srcContext.drawImage(canvas, 0, 0);
 		#end
 	}
 
@@ -254,13 +269,13 @@ class ImageCanvasUtil
 
 		if (a < 255)
 		{
-			image.buffer.__srcContext.clearRect(rect.x + image.offsetX, rect.y + image.offsetY, rect.width + image.offsetX, rect.height + image.offsetY);
+			image.buffer.__srcContext.clearRect(rect.x + image.offsetX, rect.y + image.offsetY, rect.width, rect.height);
 		}
 
 		if (a > 0)
 		{
 			image.buffer.__srcContext.fillStyle = 'rgba(' + r + ', ' + g + ', ' + b + ', ' + (a / 255) + ')';
-			image.buffer.__srcContext.fillRect(rect.x + image.offsetX, rect.y + image.offsetY, rect.width + image.offsetX, rect.height + image.offsetY);
+			image.buffer.__srcContext.fillRect(rect.x + image.offsetX, rect.y + image.offsetY, rect.width, rect.height);
 		}
 
 		image.dirty = true;
@@ -288,11 +303,11 @@ class ImageCanvasUtil
 		return ImageDataUtil.getPixel32(image, x, y, format);
 	}
 
-	public static function getPixels(image:Image, rect:Rectangle, format:PixelFormat):Bytes
+	public static function getPixels(image:Image, rect:Rectangle, format:PixelFormat, endian:Endian = null):Bytes
 	{
 		convertToData(image);
 
-		return ImageDataUtil.getPixels(image, rect, format);
+		return ImageDataUtil.getPixels(image, rect, format, endian);
 	}
 
 	public static function merge(image:Image, sourceImage:Image, sourceRect:Rectangle, destPoint:Vector2, redMultiplier:Int, greenMultiplier:Int,
@@ -307,11 +322,13 @@ class ImageCanvasUtil
 	public static function resize(image:Image, newWidth:Int, newHeight:Int):Void
 	{
 		var buffer = image.buffer;
+		// Drawing a canvas with none throws
+		var hasPixels = image.width > 0 && image.height > 0;
 
 		if (buffer.__srcCanvas == null)
 		{
 			createCanvas(image, newWidth, newHeight);
-			buffer.__srcContext.drawImage(buffer.src, 0, 0, newWidth, newHeight);
+			if (hasPixels) buffer.__srcContext.drawImage(buffer.src, 0, 0, newWidth, newHeight);
 		}
 		else
 		{
@@ -319,7 +336,7 @@ class ImageCanvasUtil
 			var sourceCanvas = buffer.__srcCanvas;
 			buffer.__srcCanvas = null;
 			createCanvas(image, newWidth, newHeight);
-			buffer.__srcContext.drawImage(sourceCanvas, 0, 0, newWidth, newHeight);
+			if (hasPixels) buffer.__srcContext.drawImage(sourceCanvas, 0, 0, newWidth, newHeight);
 		}
 
 		buffer.__srcImageData = null;

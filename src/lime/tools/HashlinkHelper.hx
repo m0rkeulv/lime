@@ -95,6 +95,9 @@ class HashlinkHelper
 		{
 			if (!project.targetFlags.exists("hlc"))
 			{
+				// The last build may have made its launcher a GUI application, which this one may not want,
+				// and a newer file isn't copied over
+				System.deleteFile(executablePath);
 				System.copyFile(Path.combine(hlPath, "hl" + (platform == WINDOWS ? ".exe" : "")), executablePath);
 			}
 			if (platform == WINDOWS)
@@ -137,7 +140,10 @@ class HashlinkHelper
 			}
 		}
 
-		if (platform == WINDOWS && !project.targetFlags.exists("hlc") && !project.environment.exists("SHOW_CONSOLE"))
+		// A launcher without a console prints nowhere, even run from a terminal, as HashLink can't attach
+		// to the terminal's console the way hxcpp's no_console builds do. Debug builds keep theirs, so
+		// trace output and uncaught errors reach the terminal they run from.
+		if (platform == WINDOWS && !project.targetFlags.exists("hlc") && !project.debug && !project.environment.exists("SHOW_CONSOLE"))
 		{
 			setWindowsGUISubsystem(executablePath);
 		}

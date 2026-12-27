@@ -74,7 +74,20 @@ class AssetManifest
 		if (data == null || data == "") return null;
 
 		#if !macro
-		var manifestData = Json.parse(data);
+		var manifestData:Dynamic;
+
+		try
+		{
+			manifestData = Json.parse(data);
+		}
+		catch (e:Dynamic)
+		{
+			// Not a manifest, as for empty data
+			return null;
+		}
+
+		if (manifestData == null) return null;
+
 		var manifest = new AssetManifest();
 
 		if (Reflect.hasField(manifestData, "name"))
@@ -92,12 +105,25 @@ class AssetManifest
 			manifest.libraryArgs = manifestData.libraryArgs;
 		}
 
+		if (Reflect.hasField(manifestData, "version"))
+		{
+			manifest.version = manifestData.version;
+		}
+
 		if (Reflect.hasField(manifestData, "assets"))
 		{
 			var assets:Dynamic = manifestData.assets;
 			if (Reflect.hasField(manifestData, "version") && manifestData.version <= 2)
 			{
+				#if lime_asset_access
+				// A serialized asset list can name classes and enums, which the unserializer makes by name, so each is
+				// asked about as a class a manifest names for its library is (AssetAccessMacro)
+				var unserializer = new Unserializer(assets);
+				unserializer.setResolver({resolveClass: __resolveClass, resolveEnum: __resolveEnum});
+				manifest.assets = unserializer.unserialize();
+				#else
 				manifest.assets = Unserializer.run(assets);
+				#end
 			}
 			else
 			{
@@ -116,7 +142,7 @@ class AssetManifest
 			{
 				manifest.rootPath = rootPath;
 			}
-			else
+			else if (!__isAbsolutePath(manifest.rootPath))
 			{
 				manifest.rootPath = rootPath + "/" + manifest.rootPath;
 			}
@@ -143,6 +169,35 @@ class AssetManifest
 		#else
 		return null;
 		#end
+	}
+
+	// A path that a root path shouldn't be put in front of: one from the root of
+	// the file system or a drive, a network share or a URL
+	#if (lime_asset_access && !macro)
+	@:noCompletion private static function __resolveClass(name:String):Class<Dynamic>
+	{
+		var refusal = @:privateAccess AssetLibrary.__classRefusal(name);
+		if (refusal != null) throw refusal;
+
+		return Type.resolveClass(name);
+	}
+
+	@:noCompletion private static function __resolveEnum(name:String):Enum<Dynamic>
+	{
+		var refusal = @:privateAccess AssetLibrary.__classRefusal(name);
+		if (refusal != null) throw refusal;
+
+		return Type.resolveEnum(name);
+	}
+	#end
+
+	@:noCompletion @:allow(lime.utils) private static function __isAbsolutePath(path:String):Bool
+	{
+		if (path == null || path == "") return false;
+		if (Path.isAbsolute(path)) return true;
+
+		var schemeEnd = path.indexOf("://");
+		return schemeEnd > 0 && ~/^[A-Za-z][A-Za-z0-9+.-]*$/.match(path.substr(0, schemeEnd));
 	}
 
 	private static function __resolvePath(path:String):String

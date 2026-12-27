@@ -179,6 +179,74 @@ class ThreadPoolTest extends Test
 		Assert.equals(0, pool.activeJobs);
 	}
 
+	public function testAJobCanceledWhileQueuedNeverRuns():Void
+	{
+		// With lime_threads_deque, run() puts every job on the threads' shared queue at once, where
+		// cancelJob() can't take it back off, so the thread took the canceled job when it was free and
+		// called its work function until the pool heard of it (#2549)
+		var pool = new ThreadPool(0, 1, MULTI_THREADED);
+		var completed = [];
+		pool.onComplete.add(function(message) completed.push(Std.string(message)));
+
+		var release = new sys.thread.Deque<Bool>();
+		var started = new sys.thread.Deque<Bool>();
+		pool.run(completeWhenReleased, {release: release, name: "first"});
+		var queued = pool.run(recordStart, {started: started});
+		Sys.sleep(0.2);
+
+		Assert.isTrue(pool.cancelJob(queued), "the queued job was not canceled");
+		release.add(true);
+		pumpUntil(pool, function() return completed.length > 0);
+		pumpFor(pool, 0.3);
+
+		Assert.equals("first", completed.join(","));
+		Assert.isNull(started.pop(false), "the work function of a job canceled before it started was called");
+		Assert.equals(0, pool.activeJobs);
+	}
+
+	public function testCancelingAJobLeavesTheJobAfterItRunning():Void
+	{
+		// The thread finishes the first job and takes the second before the
+		// pool hears of either, so canceling the first reached the thread while
+		// it ran the second, which then never reported
+		var pool = new ThreadPool(0, 1, MULTI_THREADED);
+		var completed = [];
+		pool.onComplete.add(function(message) completed.push(Std.string(message)));
+
+		var release = new sys.thread.Deque<Bool>();
+		var first = pool.run(completeAtOnce, "first");
+		pool.run(completeWhenReleased, {release: release, name: "second"});
+		Sys.sleep(0.3);
+
+		Assert.isTrue(pool.cancelJob(first), "the first job was not canceled");
+		pumpFor(pool, 0.2);
+		release.add(true);
+		// The thread reports going idle after the completion, in a message of its own
+		pumpUntil(pool, function() return completed.length > 0 && pool.activeJobs == 0);
+
+		Assert.equals("second", completed.join(","));
+		Assert.equals(0, pool.activeJobs);
+	}
+
+	public function testCancelLeavesTheCountOfJobsTakenButNotReported():Void
+	{
+		// A job a thread had taken, whose WORK event was still coming, was
+		// uncounted by cancel(), and the event then took the count below zero,
+		// which stopped the pool updating while later jobs ran
+		var pool = new ThreadPool(0, 1, MULTI_THREADED);
+		pool.run(progressForever, {});
+		Sys.sleep(0.2);
+
+		pool.cancel("stopped");
+		pumpFor(pool, 0.2);
+
+		#if lime_threads_deque
+		Assert.equals(0, @:privateAccess pool.__queuedWorkEvents);
+		#else
+		Assert.pass();
+		#end
+	}
+
 	public function testCancelReportsItsErrorForEachJob():Void
 	{
 		var pool = new ThreadPool(0, 1, MULTI_THREADED);
@@ -292,6 +360,125 @@ class ThreadPoolTest extends Test
 		Assert.equals(2000, completed);
 	}
 
+	public function testAJobCanceledAsItBeginsNeverRuns():Void
+	{
+		// onRun says a job is about to begin, and a listener that canceled it there still had its work function called
+		var pool = new ThreadPool(0, 1, SINGLE_THREADED);
+		var ran = [];
+		var completed = [];
+		var first = -1;
+		pool.onRun.add(function(state) if (state.name == "first") pool.cancelJob(first));
+		pool.onComplete.add(function(message) completed.push(message));
+
+		first = pool.run(recordRun, {name: "first", ran: ran});
+		pool.run(recordRun, {name: "second", ran: ran});
+		pumpUntil(pool, function() return completed.length > 0);
+		pumpFor(pool, 0.05);
+
+		Assert.equals("second", ran.join(","), "the work functions called");
+		Assert.equals("second", completed.join(","));
+		Assert.equals(0, pool.activeJobs);
+	}
+
+	public function testCancelingThePoolAsAJobBeginsRunsNoJob():Void
+	{
+		var pool = new ThreadPool(0, 1, SINGLE_THREADED);
+		var ran = [];
+		var completed = 0;
+		pool.onRun.add(function(state) pool.cancel());
+		pool.onComplete.add(function(message) completed++);
+
+		pool.run(recordRun, {name: "first", ran: ran});
+		pool.run(recordRun, {name: "second", ran: ran});
+		pumpFor(pool, 0.05);
+
+		Assert.equals("", ran.join(","), "the work functions called");
+		Assert.equals(0, completed);
+		Assert.equals(0, pool.activeJobs);
+	}
+
+	public function testAJobOnTheMainThreadCanCancelItsPool():Void
+	{
+		// What a canceled job sends is ignored, and what the job does after that still runs
+		var pool = new ThreadPool(0, 1, SINGLE_THREADED);
+		var events = [];
+		pool.onProgress.add(function(message) events.push("progress"));
+		pool.onComplete.add(function(message) events.push("complete " + message));
+		pool.onError.add(function(message) events.push("error"));
+
+		var reached = [];
+		pool.run(function(state:Dynamic, output:WorkOutput)
+		{
+			pool.cancel();
+			output.sendProgress(1);
+			reached.push("progress");
+			output.sendComplete("canceled");
+			reached.push("complete");
+		});
+		pumpFor(pool, 0.05);
+
+		Assert.equals("progress,complete", reached.join(","), "how far the job went after it canceled the pool");
+		Assert.equals("", events.join(","));
+		Assert.equals(0, pool.activeJobs);
+		Assert.isNull(pool.activeJob);
+
+		// The pool takes more jobs
+		pool.run(recordRun, {name: "next", ran: []});
+		pumpUntil(pool, function() return events.length > 0);
+		Assert.equals("complete next", events.join(","));
+	}
+
+	public function testAJobCanceledInTheQueueTookNoTime():Void
+	{
+		var pool = new ThreadPool(0, 1, MULTI_THREADED);
+		var progress = 0;
+		var durations = [];
+		pool.onProgress.add(function(message) progress++);
+		pool.onError.add(function(message) durations.push(pool.activeJob.duration));
+
+		pool.run(progressForever, {});
+		pool.run(progressForever, {});
+		pumpUntil(pool, function() return progress > 0);
+		pool.cancel("stopped");
+		pumpFor(pool, 0.1);
+
+		Assert.equals(2, durations.length);
+		Assert.isTrue(durations[0] > 0 && durations[0] <= TIMEOUT, "the running job took " + durations[0] + " seconds");
+		Assert.equals(0.0, durations[1], "the job still queued took " + durations[1] + " seconds");
+	}
+
+	public function testAJobThatJustBeganOnAThreadTookNoTime():Void
+	{
+		var pool = new ThreadPool(0, 1, MULTI_THREADED);
+		var began = -1.0;
+		var completed = -1.0;
+		pool.onRun.add(function(state) began = pool.activeJob.duration);
+		pool.onComplete.add(function(message) completed = pool.activeJob.duration);
+
+		pool.run(sleepBriefly, {seconds: 0.05});
+		pumpUntil(pool, function() return completed >= 0);
+
+		Assert.equals(0.0, began, "the job had taken " + began + " seconds as it began");
+		Assert.isTrue(completed > 0 && completed <= TIMEOUT, "the job took " + completed + " seconds");
+	}
+
+	public function testTheDurationOfAJobAddsUpItsParts():Void
+	{
+		var pool = new ThreadPool(0, 1, SINGLE_THREADED);
+		var duration = -1.0;
+		pool.run(waitBriefly, {calls: 0});
+		var job = @:privateAccess pool.__singleThreadedJobs.first();
+
+		@:privateAccess pool.__update(16);
+		var first = job.duration;
+		@:privateAccess pool.__update(16);
+		duration = job.duration;
+		pool.cancel();
+
+		Assert.isTrue(first >= 0.001, "one update's work took " + first + " seconds");
+		Assert.isTrue(duration >= first + 0.001, "two updates' work took " + duration + " seconds, and the first " + first);
+	}
+
 	// Work functions
 
 	private static function countToThree(state:Dynamic, output:WorkOutput):Void
@@ -325,10 +512,40 @@ class ThreadPoolTest extends Test
 		output.sendError("failed");
 	}
 
+	private static function completeAtOnce(state:Dynamic, output:WorkOutput):Void
+	{
+		output.sendComplete(state);
+	}
+
+	private static function completeWhenReleased(state:Dynamic, output:WorkOutput):Void
+	{
+		// A job of many short steps, which a message to the thread interrupts
+		if ((state.release : sys.thread.Deque<Bool>).pop(false) != null)
+		{
+			output.sendComplete(state.name);
+		}
+		else
+		{
+			Sys.sleep(0.005);
+		}
+	}
+
 	private static function progressForever(state:Dynamic, output:WorkOutput):Void
 	{
 		Sys.sleep(0.005);
 		output.sendProgress(0);
+	}
+
+	private static function recordRun(state:Dynamic, output:WorkOutput):Void
+	{
+		(state.ran : Array<String>).push(state.name);
+		output.sendComplete(state.name);
+	}
+
+	private static function recordStart(state:Dynamic, output:WorkOutput):Void
+	{
+		(state.started : sys.thread.Deque<Bool>).add(true);
+		output.sendComplete("canceled");
 	}
 
 	private static function reportThread(state:Dynamic, output:WorkOutput):Void

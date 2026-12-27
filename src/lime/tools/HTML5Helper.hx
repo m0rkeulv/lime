@@ -75,9 +75,11 @@ class HTML5Helper
 			Sys.command("chmod", ["+x", webify]);
 		}
 
+		// A font webify can't convert, or a webify that can't run, as the Linux one can't where libffi.so.6 is
+		// missing, is left to the browser as the font file, with or without -verbose
 		if (Log.verbose)
 		{
-			System.runCommand("", webify, [FileSystem.fullPath(font.sourcePath)]);
+			System.runCommand("", webify, [FileSystem.fullPath(font.sourcePath)], true, true);
 		}
 		else
 		{
@@ -89,7 +91,7 @@ class HTML5Helper
 	{
 		if (project.app.url != null && project.app.url != "")
 		{
-			System.openURL(project.app.url);
+			CommandHelper.openURL(project.app.url);
 		}
 		else
 		{
@@ -145,6 +147,8 @@ class HTML5Helper
 			}
 			else if (project.targetFlags.exists("yui"))
 			{
+				Log.warn("The YUI Compressor (-yui) is deprecated, and Lime 9 removes it. Minify with -minify alone, which uses the Google Closure Compiler, or with -minify -terser.");
+
 				var templatePaths = [
 					Path.combine(Haxelib.getPath(new Haxelib(#if lime "lime" #else "hxp" #end)), #if lime "templates" #else "" #end)
 				].concat(project.templatePaths);
@@ -199,7 +203,9 @@ class HTML5Helper
 					args.push("--create_source_map");
 					args.push(tempFile + ".map");
 					args.push("--source_map_location_mapping");
-					args.push("/|file:///");
+					// npx is a batch file on Windows, where cmd.exe reads its arguments a second time, and
+					// takes a "|" that isn't escaped for a pipe
+					args.push(executable == "npx" && System.hostPlatform == WINDOWS ? "/^|file:///" : "/|file:///");
 				}
 
 				if (!Log.verbose)
@@ -209,19 +215,19 @@ class HTML5Helper
 				}
 
 				System.runCommand("", executable, args);
+			}
 
-				if (FileSystem.exists(tempFile + ".map"))
-				{
-					// closure does not include a sourceMappingURL in the created .js, we do it here
-					#if !nodejs
-					var f = File.append(tempFile);
-					f.writeString("//# sourceMappingURL=" + StringTools.urlEncode(Path.withoutDirectory(sourceFile)) + ".map");
-					f.close();
-					#end
+			if (FileSystem.exists(tempFile + ".map"))
+			{
+				// neither closure nor terser includes a sourceMappingURL in the created .js, we do it here
+				#if !nodejs
+				var f = File.append(tempFile);
+				f.writeString("\n//# sourceMappingURL=" + StringTools.urlEncode(Path.withoutDirectory(sourceFile)) + ".map");
+				f.close();
+				#end
 
-					File.copy(tempFile + ".map", sourceFile + ".map");
-					FileSystem.deleteFile(tempFile + ".map");
-				}
+				File.copy(tempFile + ".map", sourceFile + ".map");
+				FileSystem.deleteFile(tempFile + ".map");
 			}
 
 			FileSystem.deleteFile(sourceFile);

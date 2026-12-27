@@ -99,17 +99,20 @@ abstract Matrix3(Float32Array) to Float32Array
 	**/
 	public function concat(m:Matrix3):Void
 	{
+		// Worked out before any is set, as m can be this matrix
 		var a1 = a * m.a + b * m.c;
-		b = a * m.b + b * m.d;
-		a = a1;
-
+		var b1 = a * m.b + b * m.d;
 		var c1 = c * m.a + d * m.c;
-		d = c * m.b + d * m.d;
-		c = c1;
-
+		var d1 = c * m.b + d * m.d;
 		var tx1 = tx * m.a + ty * m.c + m.tx;
-		ty = tx * m.b + ty * m.d + m.ty;
+		var ty1 = tx * m.b + ty * m.d + m.ty;
+
+		a = a1;
+		b = b1;
+		c = c1;
+		d = d1;
 		tx = tx1;
+		ty = ty1;
 	}
 
 	/**
@@ -333,8 +336,9 @@ abstract Matrix3(Float32Array) to Float32Array
 	public function deltaTransformVector(Vector2:Vector2, result:Vector2 = null):Vector2
 	{
 		if (result == null) result = new Vector2();
-		result.x = Vector2.x * a + Vector2.y * c;
-		result.y = Vector2.x * b + Vector2.y * d;
+		var x = Vector2.x, y = Vector2.y;
+		result.x = x * a + y * c;
+		result.y = x * b + y * d;
 		return result;
 	}
 
@@ -399,7 +403,7 @@ abstract Matrix3(Float32Array) to Float32Array
 
 	/**
 		Applies rotation to the current matrix
-		@param	theta	A rotation value in degrees
+		@param	theta	A rotation value in radians
 	**/
 	public function rotate(theta:Float):Void
 	{
@@ -498,7 +502,7 @@ abstract Matrix3(Float32Array) to Float32Array
 		Transforms a `Rectangle` instance by the current matrix
 		and returns `Rectangle` with the bounds of the transformed
 		rectangle.
-		@param	transform	A `Matrix3` instance to transform by
+		@param	rect	The `Rectangle` to transform
 		@param	result	(Optional) A `Rectangle` instance to use for the result
 		@return	A `Rectangle` represented the transformed bounds
 	**/
@@ -511,29 +515,29 @@ abstract Matrix3(Float32Array) to Float32Array
 		var ty0 = b * rect.x + d * rect.y;
 		var ty1 = ty0;
 
-		var tx = a * (rect.x + rect.width) + c * rect.y;
-		var ty = b * (rect.x + rect.width) + d * rect.y;
+		var cx = a * (rect.x + rect.width) + c * rect.y;
+		var cy = b * (rect.x + rect.width) + d * rect.y;
 
-		if (tx < tx0) tx0 = tx;
-		if (ty < ty0) ty0 = ty;
-		if (tx > tx1) tx1 = tx;
-		if (ty > ty1) ty1 = ty;
+		if (cx < tx0) tx0 = cx;
+		if (cy < ty0) ty0 = cy;
+		if (cx > tx1) tx1 = cx;
+		if (cy > ty1) ty1 = cy;
 
-		tx = a * (rect.x + rect.width) + c * (rect.y + rect.height);
-		ty = b * (rect.x + rect.width) + d * (rect.y + rect.height);
+		cx = a * (rect.x + rect.width) + c * (rect.y + rect.height);
+		cy = b * (rect.x + rect.width) + d * (rect.y + rect.height);
 
-		if (tx < tx0) tx0 = tx;
-		if (ty < ty0) ty0 = ty;
-		if (tx > tx1) tx1 = tx;
-		if (ty > ty1) ty1 = ty;
+		if (cx < tx0) tx0 = cx;
+		if (cy < ty0) ty0 = cy;
+		if (cx > tx1) tx1 = cx;
+		if (cy > ty1) ty1 = cy;
 
-		tx = a * rect.x + c * (rect.y + rect.height);
-		ty = b * rect.x + d * (rect.y + rect.height);
+		cx = a * rect.x + c * (rect.y + rect.height);
+		cy = b * rect.x + d * (rect.y + rect.height);
 
-		if (tx < tx0) tx0 = tx;
-		if (ty < ty0) ty0 = ty;
-		if (tx > tx1) tx1 = tx;
-		if (ty > ty1) ty1 = ty;
+		if (cx < tx0) tx0 = cx;
+		if (cy < ty0) ty0 = cy;
+		if (cx > tx1) tx1 = cx;
+		if (cy > ty1) ty1 = cy;
 
 		result.setTo(tx0 + tx, ty0 + ty, tx1 - tx0, ty1 - ty0);
 		return result;
@@ -547,8 +551,9 @@ abstract Matrix3(Float32Array) to Float32Array
 	public function transformVector(pos:Vector2, result:Vector2 = null):Vector2
 	{
 		if (result == null) result = new Vector2();
-		result.x = pos.x * a + pos.y * c + tx;
-		result.y = pos.x * b + pos.y * d + ty;
+		var x = pos.x, y = pos.y;
+		result.x = x * a + y * c + tx;
+		result.y = x * b + y * d + ty;
 		return result;
 	}
 

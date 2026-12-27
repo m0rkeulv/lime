@@ -9,11 +9,10 @@ import lime.utils.Bytes;
 	whole and in order.
 
 	Connections are made with native-ipc, which other frameworks share: the
-	other end can be any program that speaks its protocol, such as a CrossByte
-	application's `LocalConnection`. On Windows a name is a named pipe, and on
-	Linux and macOS a Unix domain socket; either way it is the user's own, so
-	processes of other users cannot connect to it, listen on it, or read what
-	is sent.
+	other end can be any program that speaks its protocol. On Windows a name
+	is a named pipe, and on Linux and macOS a Unix domain socket; either way
+	it is the user's own, so processes of other users cannot connect to it,
+	listen on it, or read what is sent.
 
 	Example usage:
 	```haxe
@@ -25,7 +24,13 @@ import lime.utils.Bytes;
 	```
 
 	Events are dispatched on the main thread. `isSupported` is true on
-	Windows, macOS and Linux.
+	Windows, macOS and Linux, and on HTML5 where the browser has
+	`BroadcastChannel`.
+
+	On HTML5, a connection is made between pages of the same origin in the
+	same browser, such as two tabs, or a page and itself, rather than with
+	native-ipc. Messages go out at once, so `bytesPending` only counts what is
+	waiting for the connection to be made.
 **/
 #if !lime_debug
 @:fileXml('tags="haxe,release"')
@@ -96,6 +101,10 @@ class LocalSocket
 
 	@:noCompletion private var __backend:LocalSocketBackend;
 
+	/**
+		Creates a socket that isn't connected yet. `connect` connects it, and
+		dispatches `onError` and then `onClose` where `isSupported` is false.
+	**/
 	public function new()
 	{
 		__backend = new LocalSocketBackend(this);

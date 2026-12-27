@@ -11,7 +11,7 @@ class XCodeHelper
 	private static var DEFAULT_IPAD_AIR_SIMULATOR_FALLBACK_REGEX = ~/ipad-air-.+/g;
 	private static var DEFAULT_IPAD_SIMULATOR_FALLBACK_REGEX = ~/ipad-.+/g;
 	// this should be a standard iPhone of a particular generation
-	private static var DEFAULT_IPHONE_SIMULATOR_REGEX = ~/iphone-\d+/g;
+	private static var DEFAULT_IPHONE_SIMULATOR_REGEX = ~/^iphone-\d+$/;
 	private static var DEFAULT_IPHONE_SIMULATOR_FALLBACK_REGEX = ~/iphone-.+/g;
 
 	private static function extractSimulatorFlagName(line:String):String
@@ -22,38 +22,58 @@ class XCodeHelper
 		return device;
 	}
 
+	// The name is all that comes before the ID, and can hold parentheses of its own, as in
+	// "iPad Pro (12.9-inch) (6th generation)" or "iPad Air 11-inch (M2)"
 	private static function extractSimulatorFullName(line:String):String
 	{
-		var name = "";
-
-		if (line.indexOf("inch") > -1 || line.indexOf("generation") > -1)
-		{
-			name = line.substring(0, line.indexOf(")") + 1);
-		}
-		else
-		{
-			name = line.substring(0, line.indexOf("(") - 1);
-		}
-
-		return name;
+		var id = extractSimulatorID(line);
+		var end = id != "" ? line.indexOf("(" + id + ")") : line.indexOf("(");
+		return StringTools.trim(end > -1 ? line.substring(0, end) : line);
 	}
 
 	private static function extractSimulatorID(line:String):String
 	{
-		var id = line.substring(line.indexOf("(") + 1, line.indexOf(")"));
+		// Simulator ID's are always:
+		// XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+		var searchPos = 0;
 
-		if (id.indexOf("inch") > -1 || id.indexOf("generation") > -1)
+		while (true)
 		{
-			var startIndex = line.indexOf(")") + 2;
-			id = line.substring(line.indexOf("(", startIndex) + 1, line.indexOf(")", startIndex));
+			var openParen = line.indexOf("(", searchPos);
+			var closeParen = line.indexOf(")", openParen);
+
+			if (openParen == -1 || closeParen == -1)
+			{
+				// Couldn't find a valid ID
+				break;
+			}
+
+			var potentialID = line.substring(openParen + 1, closeParen);
+
+			// Simulator IDs are always UUID strings exactly 36 chars long
+			if (potentialID.length == 36 && potentialID.indexOf("-") > -1)
+			{
+				return potentialID;
+			}
+
+			// Skip past the current set of parentheses and keep looking
+			searchPos = closeParen + 1;
 		}
 
-		return id;
+		// No valid ID found
+		return "";
 	}
 
 	public static function getSelectedSimulator(project:HXProject):SimulatorInfo
 	{
-		var output = getSimulators();
+		return selectSimulator(project, getSimulators());
+	}
+
+	// The simulator named on the command line. Without one, an iOS simulator already running, as one
+	// opened in the Simulator app, as long as it is an iPad when an iPad is asked for. Otherwise a
+	// standard iPhone or iPad. output is what `xcrun simctl list devices` prints.
+	private static function selectSimulator(project:HXProject, output:String):SimulatorInfo
+	{
 		var lines = output.split("\n");
 		var foundSection = false;
 		var device = "";
@@ -61,6 +81,8 @@ class XCodeHelper
 		var deviceName = "";
 		var devices = new Map<String, SimulatorInfo>();
 		var currentDevice:SimulatorInfo = null;
+		var bootedDevice:SimulatorInfo = null;
+		var wantsIPad = project.targetFlags.exists("ipad") || project.config.getString("ios.device", "universal") == "ipad";
 
 		for (line in lines)
 		{
@@ -91,12 +113,22 @@ class XCodeHelper
 					currentDevice = devices.get(device);
 					break;
 				}
+
+				if (bootedDevice == null && line.indexOf("(Booted)") > -1 && (!wantsIPad || StringTools.startsWith(device, "ipad")))
+				{
+					bootedDevice = devices.get(device);
+				}
 			}
 		}
 
 		if (currentDevice == null)
 		{
-			if (project.targetFlags.exists("ipad") || project.config.getString("ios.device", "universal") == "ipad")
+			currentDevice = bootedDevice;
+		}
+
+		if (currentDevice == null)
+		{
+			if (wantsIPad)
 			{
 				for (device in DEFAULT_IPAD_SIMULATOR_NAMES)
 				{

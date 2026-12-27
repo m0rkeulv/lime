@@ -104,7 +104,31 @@ WQOQHOTFl2Yzx98B2h8ihoFcqdotqxGujzuyHLYU7BHEvpV/FTYy7Fbw
 -----END PRIVATE KEY-----
 ";
 
+	// Self-signed, for other.invalid
+	private static inline var OTHER_HOST_CERTIFICATE = "-----BEGIN CERTIFICATE-----
+MIIBrDCCAVKgAwIBAgIUYvuwoMdPz+nbQoVUVZM+FTyZO0QwCgYIKoZIzj0EAwIw
+HzEdMBsGA1UEAwwUTGltZSBUZXN0IE90aGVyIEhvc3QwIBcNMjYxMjI0MDcxMDA2
+WhgPMjA3NjA0MDUwNzEwMDZaMB8xHTAbBgNVBAMMFExpbWUgVGVzdCBPdGhlciBI
+b3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMPI0ganLepebN5qpq/vWeniB
+NiTmUY8CaGrh/Nk6zY8neGVRw2bu7CxQ1LS1HHjmimGff3HHX7d0NT9BNgAcLqNq
+MGgwHQYDVR0OBBYEFLaplKlMVrZqiHdktQSZTxU2F0i+MB8GA1UdIwQYMBaAFLap
+lKlMVrZqiHdktQSZTxU2F0i+MBgGA1UdEQQRMA+CDW90aGVyLmludmFsaWQwDAYD
+VR0TAQH/BAIwADAKBggqhkjOPQQDAgNIADBFAiArjEvfCk47kwLQYoeu3CWrStPW
+UyDXg+5a6QazldmP5gIhALyWRIoEK913NubmpkFlXHmLcpKO56PsZwOOl3GEaBPJ
+-----END CERTIFICATE-----
+";
+
+	private static inline var OTHER_HOST_KEY = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgEkMNMdSo0RAAovHv
+MsJUAHFr00T3wnlnO0vJ48KMhAChRANCAAQw8jSBqct6l5s3mqmr+9Z6eIE2JOZR
+jwJoauH82TrNjyd4ZVHDZu7sLFDUtLUceOaKYZ9/ccdft3Q1P0E2ABwu
+-----END PRIVATE KEY-----
+";
+
 	private static inline var BODY = "ok";
+
+	// A public server, for the checks of the system's certificates, which need a network
+	private static inline var PUBLIC_URL = "https://www.howsmyssl.com/a/check";
 
 	public function new()
 	{
@@ -204,7 +228,11 @@ WQOQHOTFl2Yzx98B2h8ihoFcqdotqxGujzuyHLYU7BHEvpV/FTYy7Fbw
 		Assert.equals(SSL_CACERT, result.code, "a reset handle accepted a self-signed certificate: " + CURL.strerror(result.code));
 	}
 
-	#if mac
+	#if (mac || windows)
+	// A CA the system distrusts is refused, and one it trusts is accepted. On macOS the CI job sets the test CA to Never
+	// Trust and the other to Always Trust. On Windows it puts the test CA in the ROOT store and in the Disallowed store,
+	// as Windows distrusts a CA, and the other in ROOT alone: Lime read ROOT, and never Disallowed, so it still trusted
+	// a CA Windows had distrusted (#2600)
 	public function testTheSystemsTrustSettingsAreFollowed():Void
 	{
 		if (Sys.getEnv("LIME_TEST_TRUST_SETTINGS") == null)
@@ -218,12 +246,12 @@ WQOQHOTFl2Yzx98B2h8ihoFcqdotqxGujzuyHLYU7BHEvpV/FTYy7Fbw
 		var denied = new TLSServer(SERVER_CERTIFICATE, SERVER_KEY);
 		var result = fetch(denied.url);
 		denied.stop();
-		Assert.equals(SSL_CACERT, result.code, "a certificate from a CA set to Never Trust was accepted: " + CURL.strerror(result.code));
+		Assert.equals(SSL_CACERT, result.code, "a certificate from a CA the system distrusts (Never Trust, or Windows' Disallowed store) was accepted: " + CURL.strerror(result.code));
 
 		var trusted = new TLSServer(TRUSTED_SERVER_CERTIFICATE, TRUSTED_SERVER_KEY);
 		result = fetch(trusted.url);
 		trusted.stop();
-		Assert.equals(OK, result.code, "a certificate from a CA set to Always Trust was rejected: " + CURL.strerror(result.code));
+		Assert.equals(OK, result.code, "a certificate from a CA the system trusts was rejected: " + CURL.strerror(result.code));
 		Assert.equals(BODY, result.body);
 	}
 	#end
@@ -231,15 +259,49 @@ WQOQHOTFl2Yzx98B2h8ihoFcqdotqxGujzuyHLYU7BHEvpV/FTYy7Fbw
 	public function testThePublicInternetIsTrusted():Void
 	{
 		// Checks that the system's certificates are found; needs a network
-		var result = fetch("https://www.howsmyssl.com/a/check");
-
-		if (result.code == COULDNT_RESOLVE_HOST || result.code == COULDNT_CONNECT || result.code == OPERATION_TIMEDOUT)
-		{
-			Assert.warn("No network to check the system's certificates with: " + CURL.strerror(result.code));
-			return;
-		}
+		var result = fetch(PUBLIC_URL);
+		if (skippedForNoNetwork(result.code, "the system's certificates")) return;
 
 		Assert.equals(OK, result.code, "a public server's certificate was rejected: " + CURL.strerror(result.code));
+	}
+
+	// A reset handle was only checked to reject a self-signed certificate, which it does with or without Lime's CA set,
+	// so the test passed when reset() left the handle with no authorities and it rejected every real server (#2685)
+	public function testAResetHandleTrustsWhatANewHandleTrusts():Void
+	{
+		var curl = new CURL();
+		curl.setOption(SSL_VERIFYPEER, false);
+		curl.reset();
+		var result = perform(curl, PUBLIC_URL);
+		curl.cleanup();
+		if (skippedForNoNetwork(result.code, "a reset handle's certificates")) return;
+
+		Assert.equals(OK, result.code, "a reset handle rejected a public server's certificate: " + CURL.strerror(result.code));
+	}
+
+	/**
+		Whether `code` is a network error, rather than one of the certificates, in which case the check of `what` is
+		skipped, saying so. CI's runners have a network, so there it fails instead, as a skip there leaves the check
+		unmade with the run green (#2670).
+	**/
+	public static function skippedForNoNetwork(code:CURLCode, what:String, ?pos:haxe.PosInfos):Bool
+	{
+		if (code != COULDNT_RESOLVE_HOST && code != COULDNT_CONNECT && code != OPERATION_TIMEDOUT) return false;
+
+		var message = "No network to check " + what + " with: " + CURL.strerror(code);
+
+		if (Sys.getEnv("GITHUB_ACTIONS") == "true")
+		{
+			Assert.fail(message, pos);
+		}
+		else
+		{
+			// utest takes a warning as a failure, so the test passes, saying why
+			Sys.println("WARNING: " + message);
+			Assert.pass();
+		}
+
+		return true;
 	}
 
 	@:timeout(20000)
@@ -269,6 +331,76 @@ WQOQHOTFl2Yzx98B2h8ihoFcqdotqxGujzuyHLYU7BHEvpV/FTYy7Fbw
 				async.done();
 			});
 		});
+	}
+
+	@:timeout(30000)
+	public function testHTTPRequestChecksTheHostACertificateIsFor(async:Async):Void
+	{
+		// HTTPRequest.verifyCertificates: that it is "valid and issued for its address". A certificate that is trusted, but
+		// for another host, is what someone between the two could show
+		var other = new TLSServer(OTHER_HOST_CERTIFICATE, OTHER_HOST_KEY);
+		var own = new TLSServer(SELF_SIGNED_CERTIFICATE, SELF_SIGNED_KEY);
+
+		var remaining = 3;
+		var finish = function()
+		{
+			if (--remaining > 0) return;
+			other.stop();
+			own.stop();
+			async.done();
+		};
+
+		var unchecked = new HTTPRequest<String>();
+		unchecked.verifyCertificates = false;
+		unchecked.load(other.url).onComplete(function(body)
+		{
+			Assert.equals(BODY, body);
+			finish();
+		}).onError(function(error)
+		{
+			Assert.fail("HTTPRequest with verifyCertificates = false refused a certificate for another host: " + error);
+			finish();
+		});
+
+		loadTrusting(own.url, SELF_SIGNED_CERTIFICATE).onComplete(function(body)
+		{
+			Assert.equals(BODY, body.toString());
+			finish();
+		}).onError(function(error)
+		{
+			Assert.fail("HTTPRequest refused a trusted certificate for the host: " + error.error);
+			finish();
+		});
+
+		loadTrusting(other.url, OTHER_HOST_CERTIFICATE).onComplete(function(_)
+		{
+			Assert.fail("HTTPRequest accepted a trusted certificate for another host");
+			finish();
+		}).onError(function(error)
+		{
+			Assert.equals(CURL.strerror(SSL_CACERT), error.error);
+			finish();
+		});
+	}
+
+	// Loads as HTTPRequest does, with one certificate trusted in place of the system's
+	private static function loadTrusting(url:String, certificate:String):lime.app.Future<Bytes>
+	{
+		var path = haxe.io.Path.join([Sys.getCwd(), "lime-test-trust-" + Std.random(1000000) + ".pem"]);
+		sys.io.File.saveContent(path, certificate);
+		var request = new HTTPRequest<Bytes>();
+		var backend = @:privateAccess request.__backend;
+		var promise = new lime.app.Promise<Bytes>();
+		@:privateAccess
+		{
+			backend.promise = promise;
+			backend.initRequest(url);
+			backend.curl.setOption(CAINFO, path);
+			backend.startTransfer();
+		}
+		var clean = function() if (sys.FileSystem.exists(path)) sys.FileSystem.deleteFile(path);
+		promise.future.onComplete(function(_) clean()).onError(function(_) clean());
+		return promise.future;
 	}
 
 	private static function fetch(url:String, ?configure:CURL->Void):{code:CURLCode, body:String}

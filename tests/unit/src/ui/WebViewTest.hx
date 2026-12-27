@@ -1,6 +1,7 @@
 package ui;
 
 import lime.app.Application;
+import lime.ui.FocusDirection;
 import lime.ui.WebView;
 import lime.ui.Window;
 import utest.Assert;
@@ -14,10 +15,80 @@ class WebViewTest extends Test
 {
 	private var view:WebView;
 
+	// A link first, an input last, and hidden elements that do not take the focus
+	private static inline var FOCUS_PAGE = "<!doctype html><html><body><a href='#'>link</a> <input id='first'> <input id='middle'> <input id='last'>"
+		+ "<input id='hidden' type='hidden'><button id='gone' style='display: none'>gone</button></body></html>";
+
 	public function new()
 	{
 		super();
 	}
+
+	public function testFocusDirectionsHaveTheEnginesValues():Void
+	{
+		Assert.equals(0, (FocusDirection.BOTTOM : Int));
+		Assert.equals(1, (FocusDirection.NONE : Int));
+		Assert.equals(2, (FocusDirection.TOP : Int));
+	}
+
+	#if (js && html5)
+	@:timeout(10000)
+	public function testFocusEntersThePageAtItsFirstOrLastElement(async:utest.Async):Void
+	{
+		var view:WebView = null;
+		var loaded = false;
+		var timer = new haxe.Timer(10);
+		var started = false;
+		var end = haxe.Timer.stamp() + 8;
+		timer.run = function()
+		{
+			// A view is only shown in a window, which the tests start before
+			if (view == null)
+			{
+				if (Application.current.window == null) return;
+				view = new WebView(Application.current.window, {width: 200, height: 100});
+				view.onLoad.add(function() loaded = true);
+				view.loadHTML(FOCUS_PAGE);
+				return;
+			}
+
+			// A run already queued can come after stop()
+			if (started || (!loaded && haxe.Timer.stamp() < end)) return;
+			started = true;
+			timer.stop();
+
+			if (!loaded)
+			{
+				Assert.fail("onLoad was not dispatched");
+				view.close();
+				async.done();
+				return;
+			}
+
+			var frame:js.html.IFrameElement = @:privateAccess view.__backend.frame;
+			var focused = function()
+			{
+				var element = frame.contentDocument.activeElement;
+				return element.id != "" ? element.id : element.tagName;
+			};
+
+			view.focus(TOP);
+			var top = focused();
+			Assert.equals("A", top, "focus(TOP) entered at " + top);
+
+			view.focus(BOTTOM);
+			var bottom = focused();
+			Assert.equals("last", bottom, "focus(BOTTOM) entered at " + bottom);
+
+			view.focus();
+			var none = focused();
+			Assert.equals("last", none, "focus() moved the focus to " + none);
+
+			view.close();
+			async.done();
+		};
+	}
+	#end
 
 	#if (lime_cffi && !macro)
 	public function setup():Void
@@ -163,6 +234,102 @@ class WebViewTest extends Test
 		Assert.isTrue(pumpUntil(function() return reported), "capture did not report back");
 	}
 
+	#if windows
+	public function testACaptureIsAPictureOfThePage():Void
+	{
+		if (!canRun()) return;
+
+		loadAndWait("<!doctype html><html><body style='margin: 0; background: #ff0000'></body></html>");
+		pumpFor(0.3);
+
+		var image:lime.graphics.Image = null;
+		var failed:String = null;
+		view.capture().onComplete(function(value) image = value).onError(function(error) failed = Std.string(error));
+		Assert.isTrue(pumpUntil(function() return image != null || failed != null), "capture did not report back");
+		Assert.isNull(failed);
+		if (image == null) return;
+
+		Assert.isTrue(image.width > 0 && image.height > 0, "the picture is " + image.width + " by " + image.height);
+		Assert.equals("FF0000FF", StringTools.hex(image.getPixel32(Std.int(image.width / 2), Std.int(image.height / 2), RGBA32), 8));
+	}
+	#end
+
+	public function testAClosedViewHasNothingToGive():Void
+	{
+		if (!canRun()) return;
+
+		view.close();
+		var failures = 0;
+		view.capture().onComplete(function(_) Assert.fail("a closed view was captured")).onError(function(_) failures++);
+		view.printToPDF("closed.pdf").onComplete(function(_) Assert.fail("a closed view was printed")).onError(function(_) failures++);
+		Assert.isTrue(pumpUntil(function() return failures == 2, 2), "a closed view did not say it has nothing");
+
+		view.reload();
+		view.stop();
+		view.goBack();
+		view.goForward();
+		Assert.isFalse(view.canGoBack);
+		Assert.isFalse(view.canGoForward);
+		Assert.isNull(view.url);
+		Assert.isNull(view.title);
+	}
+
+	public function testHistoryAndReload():Void
+	{
+		if (!canRun()) return;
+
+		var server = new net.ScriptedServer(function(request) return net.ScriptedServer.ScriptedResponse.text(200,
+			"<!doctype html><html><head><title>" + request.path + "</title></head><body></body></html>",
+			["Content-Type: text/html", "Cache-Control: no-store"]));
+		var asked = function(path:String) return Lambda.count(server.requests(), function(request) return request.path == path);
+		var shows = function(path:String) return pumpUntil(function() return view.title == path, 10);
+
+		Assert.isFalse(view.canGoBack);
+		Assert.isFalse(view.canGoForward);
+
+		view.load(server.url("/first"));
+		Assert.isTrue(shows("/first"), "title is " + view.title);
+		view.load(server.url("/second"));
+		Assert.isTrue(shows("/second"), "title is " + view.title);
+		Assert.isTrue(pumpUntil(function() return view.canGoBack, 5), "there is no page to go back to");
+		Assert.isFalse(view.canGoForward);
+
+		view.goBack();
+		Assert.isTrue(shows("/first"), "after goBack() the title is " + view.title);
+		Assert.isTrue(pumpUntil(function() return view.canGoForward, 5), "there is no page to go forward to");
+		Assert.equals(server.url("/first"), view.url);
+
+		view.goForward();
+		Assert.isTrue(shows("/second"), "after goForward() the title is " + view.title);
+
+		var before = asked("/second");
+		view.reload();
+		Assert.isTrue(pumpUntil(function() return asked("/second") > before, 10), "reload() did not ask for the page again");
+
+		server.stop();
+	}
+
+	public function testStopEndsALoad():Void
+	{
+		if (!canRun()) return;
+
+		var server = new net.ScriptedServer(function(_)
+		{
+			var response = net.ScriptedServer.ScriptedResponse.text(200, "<!doctype html><title>late</title>", ["Content-Type: text/html"]);
+			response.delay = 2;
+			return response;
+		});
+
+		loadAndWait("<!doctype html><html><head><title>there</title></head><body></body></html>");
+		view.load(server.url("/slow"));
+		Assert.isTrue(pumpUntil(function() return server.requests().length > 0, 10), "the page was not asked for");
+		view.stop();
+		pumpFor(3);
+		Assert.notEquals("late", view.title);
+
+		server.stop();
+	}
+
 	public function testClosingDispatchesOnCloseOnce():Void
 	{
 		if (!canRun()) return;
@@ -224,6 +391,65 @@ class WebViewTest extends Test
 		// What is asked of a closed view does nothing
 		closing.load("about:blank");
 		Assert.equals(null, closing.url);
+	}
+
+	// onNavigate is dispatched from inside the web engine's own callback, and a listener's exception unwound
+	// through it: on C++ that is undefined and usually ends the process, and on HashLink it left the view
+	// dispatching for good, so its close() was deferred for ever (#2612). As menus and drags have since #2459,
+	// what the listener throws is kept for the frame loop to throw, and the navigation goes ahead. Where it isn't,
+	// this test can end the run, which is why CI runs WebViewTest in steps of its own
+	public function testAnExceptionFromAnOnNavigateListenerIsThrownFromTheFrameLoop():Void
+	{
+		if (!canRun()) return;
+
+		#if target.threaded
+		// Where the report holds, the exception unwinds through the engine's own handler, after which no view or
+		// window could be made in the process, so it runs in a copy of the application
+		if (!TestChild.isChild())
+		{
+			var result = TestChild.run("testAnExceptionFromAnOnNavigateListenerIsThrownFromTheFrameLoop", 20);
+			Assert.equals("ok", result, "in a copy of the application, " + result);
+			return;
+		}
+		#end
+
+		var thrown = "thrown by onNavigate";
+		var asked = 0;
+		var changed:Array<String> = [];
+		view.onNavigate.add(function(_)
+		{
+			asked++;
+			throw thrown;
+		});
+		view.onURLChange.add(changed.push);
+
+		var caught:Dynamic = null;
+
+		// A page of its own, as a new view is at about:blank already, so loading that changes no URL
+		var server = new net.ScriptedServer(function(_) return net.ScriptedServer.ScriptedResponse.text(200, "next"));
+
+		try
+		{
+			view.load(server.url("/next"));
+			pumpUntil(function() return asked > 0 && changed.length > 0, 10);
+		}
+		catch (e:Dynamic)
+		{
+			caught = e;
+		}
+
+		server.stop();
+
+		var pending = @:privateAccess lime._internal.backend.native.NativeApplication.deferredExceptionPending;
+		var deferred = @:privateAccess lime._internal.backend.native.NativeApplication.deferredException;
+		// Nothing is left to come out of the application's own next update
+		@:privateAccess lime._internal.backend.native.NativeApplication.deferredException = null;
+		@:privateAccess lime._internal.backend.native.NativeApplication.deferredExceptionPending = false;
+
+		Assert.isTrue(asked > 0, "onNavigate was not dispatched");
+		Assert.isNull(caught, "the listener's exception came out of the web engine's callback: " + caught);
+		Assert.isTrue(pending && Std.string(deferred) == thrown, "the listener's exception wasn't kept for the frame loop: " + deferred);
+		Assert.isTrue(changed.length > 0, "the navigation didn't go ahead");
 	}
 
 	public function testAViewClosedFromItsOwnListenerCanBeCollected():Void
@@ -290,6 +516,44 @@ class WebViewTest extends Test
 		}
 	}
 
+	public function testAPDFHasTheSizeAskedFor():Void
+	{
+		if (!canRun()) return;
+
+		loadAndWait("<!doctype html><html><body><h1>Report</h1></body></html>");
+
+		// WebViewPDFOptions: inches, and Letter without any. A PDF's points are 72 to the inch
+		Assert.same([612, 792], pageSize(null));
+		Assert.same([612, 792], pageSize({}));
+		Assert.same([360, 792], pageSize({pageWidth: 5}));
+		Assert.same([612, 432], pageSize({pageHeight: 6}));
+		Assert.same([360, 432], pageSize({pageWidth: 5, pageHeight: 6}));
+	}
+
+	private function pageSize(options:lime.ui.WebViewPDFOptions):Array<Int>
+	{
+		var path = haxe.io.Path.join([Sys.getCwd(), "web-view-size-test.pdf"]);
+		var ended = false;
+		view.printToPDF(path, options).onComplete(function(_) ended = true).onError(function(error)
+		{
+			Assert.fail("the PDF failed: " + error);
+			ended = true;
+		});
+		Assert.isTrue(pumpUntil(function() return ended), "printToPDF did not report back");
+		if (!sys.FileSystem.exists(path)) return null;
+
+		var bytes = sys.io.File.getBytes(path);
+		sys.FileSystem.deleteFile(path);
+		var text = new StringBuf();
+		for (i in 0...bytes.length)
+		{
+			var code = bytes.get(i);
+			text.addChar(code > 31 && code < 127 ? code : 32);
+		}
+		var box = ~/\/MediaBox *\[ *0 +0 +([0-9.]+) +([0-9.]+)/;
+		return box.match(text.toString()) ? [Math.round(Std.parseFloat(box.matched(1))), Math.round(Std.parseFloat(box.matched(2)))] : null;
+	}
+
 	public function testAPDFInAFolderThatIsNotThereFails():Void
 	{
 		if (!canRun()) return;
@@ -300,12 +564,79 @@ class WebViewTest extends Test
 		Assert.isTrue(pumpUntil(function() return loaded), "onLoad was not dispatched");
 
 		var saved = false;
+		var message = "";
 		var failed = false;
-		view.printToPDF(haxe.io.Path.join([Sys.getCwd(), "no-such-folder", "report.pdf"])).onComplete(function(_) saved = true).onError(function(_) failed = true);
+		view.printToPDF(haxe.io.Path.join([Sys.getCwd(), "no-such-folder", "report.pdf"])).onComplete(function(_) saved = true)
+			.onError(function(error)
+			{
+				failed = true;
+				message = Std.string(error);
+			});
 
 		Assert.isTrue(pumpUntil(function() return saved || failed), "printToPDF did not report back");
 		Assert.isTrue(failed);
+		Assert.isTrue(message.indexOf("no-such-folder") > -1, "the error was " + message);
 	}
+
+	public function testAViewLetsGoOfItsWindow():Void
+	{
+		if (!canRun()) return;
+
+		var window = create();
+		if (window == null)
+		{
+			trace("No window can be created here, so a view in one was not tested");
+			Assert.pass();
+			return;
+		}
+
+		// A window that outlives its views would keep each of them otherwise
+		var held = function() return @:privateAccess window.onClose.__listeners.length + @:privateAccess window.onMouseDown.__listeners.length
+			+ @:privateAccess window.onDisplayScaleChange.__listeners.length;
+		var before = held();
+		var inWindow = new WebView(window, {width: 20, height: 20});
+		Assert.isTrue(held() > before);
+		inWindow.close();
+		Assert.equals(before, held());
+
+		// The window is left open, hidden, as closing the last window of the application ends it
+	}
+
+	#if windows
+	public function testAPageHasTheSizeOfItsView():Void
+	{
+		if (!canRun()) return;
+
+		var window = create();
+		if (window == null)
+		{
+			trace("No window can be created here, so a view in one was not tested");
+			Assert.pass();
+			return;
+		}
+
+		view.close();
+		view = new WebView(window, {width: 300, height: 200});
+		loadAndWait("<!doctype html><html><body></body></html>");
+		Assert.isTrue(hasPageSize(300, 200), "the page is " + pageSizeInView() + " in a view of 300 by 200");
+		view.resize(240, 160);
+		Assert.isTrue(hasPageSize(240, 160), "the page is " + pageSizeInView() + " in a view of 240 by 160");
+	}
+
+	private function hasPageSize(width:Int, height:Int):Bool
+	{
+		// The engine resizes the page on its own thread
+		return pumpUntil(function() return pageSizeInView() == '"' + width + "x" + height + '"', 5);
+	}
+
+	private function pageSizeInView():String
+	{
+		var value:String = null;
+		view.evaluateJavaScript("window.innerWidth + 'x' + window.innerHeight").onComplete(function(result) value = result);
+		pumpUntil(function() return value != null, 2);
+		return value;
+	}
+	#end
 
 	public function testAViewSitsInItsWindowAndClosesWithIt():Void
 	{
@@ -402,6 +733,59 @@ class WebViewTest extends Test
 		window.close();
 		pumpFor(0.1);
 		Assert.equals(1, closed);
+	}
+
+	public function testFocusEntersThePageAtItsFirstOrLastElement():Void
+	{
+		if (!canRun()) return;
+
+		// Shown in a window, which the focus can go to
+		var window = create();
+		if (window == null)
+		{
+			trace("No window can be created here, so the focus was not tested");
+			Assert.pass();
+			return;
+		}
+
+		view.close();
+		view = new WebView(window);
+		loadAndWait(FOCUS_PAGE);
+
+		view.focus(TOP);
+		var top = focused();
+
+		#if !(StageWebView > "1.0.1")
+		if (top != '"A"')
+		{
+			// utest takes a warning as a failure, so the test passes, saying why
+			trace("StageWebView " + haxe.macro.Compiler.getDefine("StageWebView") + " does not enter a page at an element, so the direction was not tested");
+			Assert.pass();
+			return;
+		}
+		#end
+
+		Assert.equals('"A"', top, "focus(TOP) did not enter at the first element");
+
+		view.focus(BOTTOM);
+		Assert.equals('"last"', focused(), "focus(BOTTOM) did not enter at the last element");
+
+		// Wherever it was
+		view.focus();
+		Assert.equals('"last"', focused(), "focus() moved the focus within the page");
+
+		// The window is left open, hidden, as closing the last window of the application ends it
+	}
+
+	private function focused():String
+	{
+		// The engine moves the focus on its own thread
+		pumpFor(0.3);
+
+		var value:String = null;
+		view.evaluateJavaScript("document.activeElement.id || document.activeElement.tagName").onComplete(function(result) value = result);
+		pumpUntil(function() return value != null);
+		return value;
 	}
 
 	private function loadAndWait(html:String):Void

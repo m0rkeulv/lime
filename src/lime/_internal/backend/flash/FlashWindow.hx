@@ -15,16 +15,21 @@ import flash.ui.Mouse;
 import flash.ui.MouseCursor as FlashMouseCursor;
 import flash.Lib;
 import lime.app.Application;
+import lime.app.Future;
 import lime.graphics.Image;
 import lime.graphics.RenderContext;
 import lime.graphics.RenderContextAttributes;
 import lime.math.Rectangle;
+import lime.ui.DragData;
+import lime.ui.DropAction;
 import lime.ui.KeyCode;
 import lime.ui.KeyModifier;
 import lime.ui.Menu;
 import lime.ui.MouseButton;
 import lime.ui.MouseCursor;
 import lime.ui.MouseWheelMode;
+import lime.ui.TextInputReturnKey;
+import lime.ui.TextInputType;
 import lime.ui.Touch;
 import lime.system.Display;
 import lime.system.DisplayMode;
@@ -41,6 +46,7 @@ class FlashWindow
 	private static var windowID = 0;
 
 	private var cacheMouseX:Float;
+	private var minimizeOnFocusLoss = true;
 	private var cacheMouseY:Float;
 	private var cacheTime:Int;
 	private var currentTouches = new Map<Int, Touch>();
@@ -293,6 +299,21 @@ class FlashWindow
 		}
 	}
 
+	public function orderRelative(other:Window, above:Bool):Bool
+	{
+		return false;
+	}
+
+	public function orderToBack():Bool
+	{
+		return false;
+	}
+
+	public function startMoveResize(edges:Int):Bool
+	{
+		return false;
+	}
+
 	public function focus():Void {}
 
 	public function getCursor():MouseCursor
@@ -316,6 +337,7 @@ class FlashWindow
 		var deltaTime = currentTime - cacheTime;
 		cacheTime = currentTime;
 
+		parent.application.frameDeltaTime = deltaTime;
 		parent.application.onUpdate.dispatch(deltaTime);
 		parent.onRender.dispatch(parent.context);
 	}
@@ -552,6 +574,8 @@ class FlashWindow
 					case TEXT: FlashMouseCursor.IBEAM;
 					case WAIT: FlashMouseCursor.ARROW;
 					case WAIT_ARROW: FlashMouseCursor.ARROW;
+					// Flash has no such cursor
+					case NOT_ALLOWED: FlashMouseCursor.ARROW;
 					default: FlashMouseCursor.AUTO;
 				}
 			}
@@ -560,6 +584,11 @@ class FlashWindow
 		}
 
 		return cursor;
+	}
+
+	public function setCustomCursor(image:Image, hotSpotX:Int, hotSpotY:Int):Bool
+	{
+		return false;
 	}
 
 	public function setDisplayMode(value:DisplayMode):DisplayMode
@@ -577,9 +606,19 @@ class FlashWindow
 		return false;
 	}
 
+	public function getDropTarget():Bool
+	{
+		return false;
+	}
+
 	public function getKeyboardGrab():Bool
 	{
 		return false;
+	}
+
+	public function getMinimizeOnFocusLoss():Bool
+	{
+		return minimizeOnFocusLoss;
 	}
 
 	public function getMouseLock():Bool
@@ -649,9 +688,25 @@ class FlashWindow
 		return false;
 	}
 
+	public function setDropTarget(value:Bool):Bool
+	{
+		return false;
+	}
+
 	public function setKeyboardGrab(value:Bool):Bool
 	{
 		return false;
+	}
+
+	public function doDragDrop(data:DragData, image:Image, offsetX:Int, offsetY:Int, actions:DropAction):Future<DropAction>
+	{
+		return Future.withValue(DropAction.NONE);
+	}
+
+	// Nothing here minimizes a window when it loses focus, so the value is only kept
+	public function setMinimizeOnFocusLoss(value:Bool):Bool
+	{
+		return minimizeOnFocusLoss = value;
 	}
 
 	public function setMouseLock(value:Bool):Void {}
@@ -674,6 +729,8 @@ class FlashWindow
 	{
 		return textInputRect = value;
 	}
+
+	public function setTextInputType(type:TextInputType, returnKey:TextInputReturnKey):Void {}
 
 	public function setAppearance(value:lime.ui.WindowAppearance):Void {}
 

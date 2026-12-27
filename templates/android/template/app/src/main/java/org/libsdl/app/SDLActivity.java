@@ -212,6 +212,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected static SDLSurface mSurface;
     protected static DummyEdit mTextEdit;
     protected static boolean mScreenKeyboardShown;
+    // Lime: what the keyboard on the screen is told of the text it types, which SDL 2 has fixed
+    protected static int mTextInputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+    protected static int mTextInputOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
     protected static ViewGroup mLayout;
     protected static SDLClipboardHandler mClipboardHandler;
     protected static Hashtable<Integer, PointerIcon> mCursors;
@@ -790,9 +793,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                                 window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
                                 SDLActivity.mFullscreenModeActive = false;
                             }
-                            if (Build.VERSION.SDK_INT >= 28 /* Android 9 (Pie) */) {
-                                window.getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-                            }
+                            // Lime: the cutout mode is the project's, which GameActivity sets, so it is left alone
+                            // here, where SDL 2.32 set SHORT_EDGES with every window style change
                         }
                     } else {
                         Log.e(TAG, "error handling message, getContext() returned no Activity");
@@ -1299,6 +1301,33 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     public static boolean showTextInput(int x, int y, int w, int h) {
         // Transfer the task to the main thread as a Runnable
         return mSingleton.commandHandler.post(new ShowTextInputTask(x, y, w, h));
+    }
+
+    /**
+     * Lime: sets what the keyboard on the screen is told of the text it types, an InputType and EditorInfo's imeOptions.
+     * It takes its turn with showTextInput, so the keyboard that shows next is shown for it, and one that is shown changes.
+     */
+    protected static void setTextInputOptions(final int inputType, final int imeOptions) {
+        if (mSingleton == null) {
+            return;
+        }
+
+        mSingleton.commandHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (mTextInputType == inputType && mTextInputOptions == imeOptions) {
+                    return;
+                }
+
+                mTextInputType = inputType;
+                mTextInputOptions = imeOptions;
+
+                if (mTextEdit != null && mTextEdit.isFocused()) {
+                    InputMethodManager imm = (InputMethodManager) SDL.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+                    imm.restartInput(mTextEdit);
+                }
+            }
+        });
     }
 
     public static boolean isTextInputEvent(KeyEvent event) {
@@ -1941,10 +1970,8 @@ class DummyEdit extends View implements View.OnKeyListener {
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
         ic = new SDLInputConnection(this, true);
 
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT |
-                             InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI |
-                              EditorInfo.IME_FLAG_NO_FULLSCREEN /* API 11 */;
+        outAttrs.inputType = SDLActivity.mTextInputType;
+        outAttrs.imeOptions = SDLActivity.mTextInputOptions;
 
         return ic;
     }
